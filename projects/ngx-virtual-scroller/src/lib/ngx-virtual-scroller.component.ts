@@ -537,51 +537,70 @@ export class VirtualScrollerComponent implements OnInit, OnChanges, OnDestroy {
     animationMilliseconds?: number,
     animationCompletedCallback?: () => void,
   ): void {
-    let maxRetries = 5;
+    let corrections = 4;
+    let requestId: number;
 
-    const retryIfNeeded = () => {
-      --maxRetries;
-      if (maxRetries <= 0) {
-        animationCompletedCallback?.();
-        return;
-      }
-
-      const dimensions = this.calculateDimensions();
-      const desiredStartIndex = Math.min(Math.max(index, 0), dimensions.itemCount - 1);
-      if (this.previousViewPort.startIndex === desiredStartIndex) {
-        animationCompletedCallback?.();
-        return;
-      }
-
-      this.scrollToIndex_internal(index, alignToBeginning, additionalOffset, 0, retryIfNeeded);
+    const scroll = (milliseconds?: number) => {
+      const position = this.getIndexPosition(index, alignToBeginning, additionalOffset);
+      this.scrollToPosition(position, milliseconds, correctIfNeeded);
+      requestId = this.scrollRequestId;
     };
 
-    this.scrollToIndex_internal(
-      index,
-      alignToBeginning,
-      additionalOffset,
-      animationMilliseconds,
-      retryIfNeeded,
-    );
+    // The item's position is an estimate until the items around it are measured, so check it again after rendering them
+    const correctIfNeeded = () => {
+      const isSuperseded = requestId !== this.scrollRequestId;
+      if (isSuperseded || corrections-- <= 0 || this.hasMovedSinceRequest()) {
+        animationCompletedCallback?.();
+        return;
+      }
+
+      const position = this.getIndexPosition(index, alignToBeginning, additionalOffset);
+      if (this.isScrolledTo(position + this.getElementsOffset())) {
+        animationCompletedCallback?.();
+        return;
+      }
+
+      scroll(0);
+    };
+
+    scroll(animationMilliseconds);
   }
 
-  protected scrollToIndex_internal(
+  protected getIndexPosition(
     index: number,
-    alignToBeginning = true,
-    additionalOffset = 0,
-    animationMilliseconds?: number,
-    animationCompletedCallback?: () => void,
-  ): void {
-    animationMilliseconds =
-      animationMilliseconds === undefined ? this.scrollAnimationTime : animationMilliseconds;
-
+    alignToBeginning: boolean,
+    additionalOffset: number,
+  ): number {
     const dimensions = this.calculateDimensions();
-    let scroll = this.calculatePadding(index, dimensions) + additionalOffset;
-    if (!alignToBeginning) {
-      scroll -= dimensions.wrapGroupsPerPage * dimensions[this._childScrollDim];
-    }
+    const position = this.calculatePadding(index, dimensions) + additionalOffset;
+    return alignToBeginning
+      ? position
+      : position - dimensions.wrapGroupsPerPage * dimensions[this._childScrollDim];
+  }
 
-    this.scrollToPosition(scroll, animationMilliseconds, animationCompletedCallback);
+  protected scrollRequestId = 0;
+  /** Where the last programmatic scroll left the scroll element, read back because browsers round and clamp it */
+  protected requestedScrollPosition = 0;
+
+  protected setScrollPosition(position: number): void {
+    const scrollElement = this.getScrollElement();
+    scrollElement[this._scrollType] = position;
+    this.requestedScrollPosition = scrollElement[this._scrollType];
+  }
+
+  /** True when something else, usually the reader, scrolled after the last programmatic scroll */
+  protected hasMovedSinceRequest(): boolean {
+    const current = this.getScrollElement()[this._scrollType];
+    return Math.abs(current - this.requestedScrollPosition) >= 1;
+  }
+
+  protected isScrolledTo(position: number): boolean {
+    const scrollElement = this.getScrollElement();
+    const maxPosition = this.horizontal
+      ? scrollElement.scrollWidth - scrollElement.clientWidth
+      : scrollElement.scrollHeight - scrollElement.clientHeight;
+    const reachable = Math.max(Math.min(position, maxPosition), 0);
+    return Math.abs(scrollElement[this._scrollType] - reachable) < 1;
   }
 
   public scrollToPosition(
@@ -594,23 +613,22 @@ export class VirtualScrollerComponent implements OnInit, OnChanges, OnDestroy {
     animationMilliseconds =
       animationMilliseconds === undefined ? this.scrollAnimationTime : animationMilliseconds;
 
-    const scrollElement = this.getScrollElement();
-
+    ++this.scrollRequestId;
     this.currentAnimation?.stop();
     this.currentAnimation = undefined;
 
     if (!animationMilliseconds) {
-      scrollElement[this._scrollType] = scrollPosition;
+      this.setScrollPosition(scrollPosition);
       this.refresh_internal(false, animationCompletedCallback);
       return;
     }
 
     this.currentAnimation = animateScroll(
-      scrollElement[this._scrollType],
+      this.getScrollElement()[this._scrollType],
       scrollPosition,
       animationMilliseconds,
       (position) => {
-        scrollElement[this._scrollType] = position;
+        this.setScrollPosition(position);
         this.refresh_internal(false);
       },
       () => {
@@ -1384,6 +1402,8 @@ export class VirtualScrollerComponent implements OnInit, OnChanges, OnDestroy {
   protected calculatePageInfo(scrollPosition: number, dimensions: IDimensions): IPageInfo {
     let arrayStartIndex: number;
     let arrayEndIndex: number;
+    let firstWrapGroup: number;
+    let firstWrapGroupEnd: number;
     if (this.enableUnequalChildrenSizes) {
       const numberOfWrapGroups = Math.ceil(dimensions.itemCount / dimensions.itemsPerWrapGroup);
       let totalScrolledLength = 0;
@@ -1402,6 +1422,8 @@ export class VirtualScrollerComponent implements OnInit, OnChanges, OnDestroy {
           break;
         }
       }
+      firstWrapGroup = i;
+      firstWrapGroupEnd = totalScrolledLength;
       let j = i + 1;
       for (; j < numberOfWrapGroups; ++j) {
         const childSize =
@@ -1419,13 +1441,14 @@ export class VirtualScrollerComponent implements OnInit, OnChanges, OnDestroy {
       arrayStartIndex = i * dimensions.itemsPerWrapGroup;
       arrayEndIndex = j * dimensions.itemsPerWrapGroup;
     } else {
-      const scrollPercentage = scrollPosition / dimensions.scrollLength;
+      const wrapGroupLength = dimensions[this._childScrollDim];
+      firstWrapGroup = Math.floor(scrollPosition / wrapGroupLength);
+      firstWrapGroupEnd = (firstWrapGroup + 1) * wrapGroupLength;
 
-      const startingArrayIndex_fractional =
-        Math.min(
-          Math.max(scrollPercentage * dimensions.pageCount_fractional, 0),
-          dimensions.pageCount_fractional,
-        ) * dimensions.itemsPerPage;
+      const startingArrayIndex_fractional = Math.min(
+        Math.max((scrollPosition / wrapGroupLength) * dimensions.itemsPerWrapGroup, 0),
+        dimensions.itemCount,
+      );
       const maxStart = dimensions.itemCount - dimensions.itemsPerPage - 1;
       arrayStartIndex = Math.min(Math.floor(startingArrayIndex_fractional), maxStart);
       arrayEndIndex = Math.ceil(startingArrayIndex_fractional) + dimensions.itemsPerPage - 1;
@@ -1465,8 +1488,17 @@ export class VirtualScrollerComponent implements OnInit, OnChanges, OnDestroy {
       dimensions.itemCount - 1,
     );
 
+    // Browsers snap the scroll position to device pixels, so after scrolling to a row a sliver of the one before it can
+    // be left. It is still rendered, but it isn't the first visible row.
+    if (firstWrapGroupEnd - scrollPosition < 1) {
+      ++firstWrapGroup;
+    }
+    const lastWrapGroup = Math.floor((dimensions.itemCount - 1) / dimensions.itemsPerWrapGroup);
+    const startIndex =
+      Math.max(Math.min(firstWrapGroup || 0, lastWrapGroup), 0) * dimensions.itemsPerWrapGroup;
+
     return {
-      startIndex: arrayStartIndex,
+      startIndex: Math.min(startIndex, dimensions.itemCount - 1),
       endIndex: arrayEndIndex,
       startIndexWithBuffer: startIndexWithBuffer,
       endIndexWithBuffer: endIndexWithBuffer,

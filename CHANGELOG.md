@@ -1,3 +1,11 @@
+# v22.0.1
+
+## Fixes
+
+* `scrollToIndex` no longer pulls the reader back when they scroll right after it. It kept setting the position for several frames until `startIndex` matched the target, which some lists never reach. It now stops once the item is in place, or as soon as something else scrolls.
+* `scrollToIndex` lands on the item with `enableUnequalChildrenSizes`, also after scrolling back to items that were estimated before. It could stop a few pixels off.
+* `startIndex` in `viewPortInfo` and the `vs*` events is the first visible item. It could be one row early in grids whose last row isn't full, at the end of a list, and with row heights that aren't whole pixels. With `stripedTable` it is no longer rounded down to an even row; the rendered items still are.
+
 # v22.0.0
 
 Supports Angular 22+ in zoneless apps only (`@angular/core` and `@angular/common` `^22.0.0`). From here on, each Angular major gets a matching library major. Stay on 20.0.1 if you need Angular 20–21 or zone.js. 20.0.1 is the last 20.x release.
